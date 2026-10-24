@@ -16,7 +16,7 @@ raw_key = os.environ.get("GEMINI_API_KEY", "")
 # 极限清除不可见字符 (BOM, 零宽字符, 各种引号和空白符)
 GEMINI_API_KEY = raw_key.strip(' \t\n\r"\'“”\ufeff\u200b')
 
-if not GEMINI_API_KEY or not GEMINI_API_KEY.startswith("AIza"):
+if not GEMINI_API_KEY:
     from lang import STRINGS
     s = STRINGS.get(LANGUAGE, STRINGS["zh"])
     print("\n" + "=" * 50)
@@ -47,11 +47,12 @@ OVERLAY_OPACITY = 0.92             # 窗口不透明度 (0.0 ~ 1.0)
 SCREENSHOT_DIR = os.path.join(os.path.dirname(__file__), "screenshots")
 os.makedirs(SCREENSHOT_DIR, exist_ok=True)
 
-# ==================== ApexLol 数据增强 ====================
-APEXLOL_ENABLED = True                 # 是否启用 apexlol.info 数据增强
-APEXLOL_CACHE_DIR = os.path.join(os.path.dirname(__file__), "apexlol_cache")
-APEXLOL_CACHE_TTL_DAYS = 7             # 缓存过期天数
-os.makedirs(APEXLOL_CACHE_DIR, exist_ok=True)
+# ==================== OP.GG 数据增强 ====================
+OPGG_ENABLED = True                     # 是否启用 op.gg 数据增强
+OPGG_MODE = "aram-mayhem"               # 默认游戏模式 (aram-mayhem / aram)
+OPGG_CACHE_DIR = os.path.join(os.path.dirname(__file__), "opgg_cache")
+OPGG_CACHE_TTL_DAYS = 30                # 缓存过期天数 (一个月刷新一次即可)
+os.makedirs(OPGG_CACHE_DIR, exist_ok=True)
 
 # ==================== Prompt 配置 ====================
 from lang import STRINGS, PROMPTS

@@ -38,11 +38,11 @@ STRINGS = {
         "api_key_missing": "❌ 请设置环境变量 GEMINI_API_KEY",
         "api_key_method": "   方法: set GEMINI_API_KEY=你的API密钥",
         "api_key_url": "   获取: https://aistudio.google.com/apikey",
-        # ApexLol 数据
+        # OP.GG 数据
         "btn_data": "🔄 数据",
         "btn_data_updating": "⏳ 爬取中...",
         "status_data_loaded": "✅ 已加载 {} 英雄数据 | 右键拖拽",
-        "status_data_missing": "⚠️ 请点 🔄 数据 爮取英雄数据",
+        "status_data_missing": "⚠️ 请点 🔄 数据 爬取英雄数据",
         "status_data_updating": "🔄 正在爮取英雄数据...",
         "status_data_progress": "🔄 [{}/{}] 爮取中: {}",
         "status_data_done": "✅ 数据爮取完成！",
@@ -95,7 +95,7 @@ STRINGS = {
         "api_key_missing": "❌ Please set the GEMINI_API_KEY environment variable",
         "api_key_method": "   Method: set GEMINI_API_KEY=your_api_key",
         "api_key_url": "   Get key: https://aistudio.google.com/apikey",
-        # ApexLol data
+        # OP.GG data
         "btn_data": "🔄 Data",
         "btn_data_updating": "⏳ Scraping...",
         "status_data_loaded": "✅ Loaded {} champs | Right-click drag",
@@ -153,10 +153,10 @@ PROMPTS = {
 ⛔ 海克斯符文规则：
 - **严禁推荐普通符文**: 禁止出现黑暗收割、电刑、征服者、强攻、法球等基础符文。你必须只从海克斯符文名单中挑选。
 - **逐字匹配**: 输出的符文名必须与提供的【标准海克斯名单】逐字对应。
-- 如果上方提供了 apexlol.info 的海克斯联动数据，你**必须优先使用**该数据中的符文搭配来推荐
-- **不要编造不存在的符文名！** 只推荐数据中出现过的符文
-- 按 SS > S > A > B 级别优先推荐
-- **兜底规则 (极为重要)**: 如果你能搜集到的海克斯符文数量不足以填满以下要求的 3 套方案（共12个槽位），你可以跨方案重复推荐同一个海克斯，或者在填不出的空位填写“【视对局刷新而定】”。**哪怕留空，也绝对不允许写出任何一个普通的常规英雄联盟符文！**
+- 如果上方提供了 op.gg 的增幅推荐数据，你**必须优先使用**该数据中的搭配来推荐
+- **不要编造不存在的增幅名！** 只推荐数据中出现过的增幅
+- 按 Tier 0 > Tier 1 > Tier 2 级别优先推荐
+- **兜底规则 (极为重要)**: 如果你能搜集到的海克斯增幅数量不足以填满以下要求的 3 套方案（共12个槽位），你可以跨方案重复推荐同一个增幅，或者在填不出的空位填写“【视对局刷新而定】”。**哪怕留空，也绝对不允许写出任何一个普通的常规英雄联盟符文！**
 
 重要背景：这是"海克斯大乱斗"模式，不是传统 ARAM！
 海克斯强化符文系统：
@@ -234,9 +234,9 @@ PROMPTS = {
 3. **Do NOT fabricate or guess champion names!** Only report names you can actually read from the screenshot.
 
 ⛔ Hextech Augment Rules:
-- If apexlol.info data is provided above, you **MUST prioritize** those augment combos for recommendations
+- If op.gg data is provided above, you **MUST prioritize** those augments for recommendations
 - **Do NOT invent augment names!** Only recommend augments that appear in the data
-- Prioritize by rating: SS > S > A > B
+- Prioritize by rating: Tier 0 > Tier 1 > Tier 2
 - **NO STANDARD RUNES**: Crucial! Never recommend Electrocute, Dark Harvest, Conqueror, etc.
 - **Fallback Rule (CRITICALLY IMPORTANT)**: If you do not have enough Hextech Augment names to fill the 3 builds (12 slots total), you may re-use the same augment names across different builds, or write "[Depends on game RNG]". **Under NO circumstances are you allowed to fill the gaps with standard League of Legends runes!**
 
@@ -326,7 +326,73 @@ Answer in English with clear formatting.
 """,
 }
 
-# ==================== 海克斯选择 Prompt ====================
+# ==================== 海克斯 Stage-1: 纯视觉OCR Prompt ====================
+HEXTECH_OCR_PROMPTS = {
+    "zh": """观察截图，截图中显示了海克斯强化符文的选择卡片。
+
+请**只做一件事**：读取每张卡片上的**符文名称**（卡片中间最大的汉字标题）。
+
+用纯 JSON 数组返回，不要包含任何其他文字、解释或 markdown：
+["符文名1", "符文名2", "符文名3"]
+
+如果截图中没有海克斯卡片（比如是对战画面、商店、计分板等），直接返回空数组：
+[]
+""",
+    "en": """Look at the screenshot showing hextech augment selection cards.
+
+Do ONLY ONE thing: read the **augment name** (the largest title text in the middle of each card).
+
+Return a pure JSON array with nothing else:
+["Name1", "Name2", "Name3"]
+
+If the screenshot does not show hextech cards (e.g. it shows gameplay, shop, scoreboard), return:
+[]
+""",
+}
+
+# ==================== 海克斯 Stage-2: 确认选项后推荐 Prompt ====================
+HEXTECH_RECOMMEND_PROMPTS = {
+    "zh": """你是英雄联盟海克斯大乱斗的专家。
+
+当前可选的海克斯**只有以下这些**（已从截图中确认，绝对不要推荐其他的）：
+{options_with_ratings}
+
+已选海克斯历史：{hextech_history}
+
+请用以下格式回复（简短！）：
+
+## ⚡ 推荐选择
+**推荐选择：【符文名】**
+- 理由：一句话
+
+### 其他选项
+- 【符文名】：不选原因（一句话）
+- 【符文名】：不选原因（一句话）
+
+严禁推荐上述列表以外的任何海克斯！
+""",
+    "en": """You are a League of Legends Hextech Havoc expert.
+
+The ONLY available hextech options are (confirmed from screenshot, do NOT recommend anything else):
+{options_with_ratings}
+
+Already chosen augments: {hextech_history}
+
+Reply in this format (brief!):
+
+## ⚡ Recommended
+**Recommend: [Augment Name]**
+- Reason: one sentence why
+
+### Other Options
+- [Name]: why not (one sentence)
+- [Name]: why not (one sentence)
+
+Do NOT recommend any hextech outside the list above!
+""",
+}
+
+# ==================== 海克斯选择 Prompt (旧版，保留作为 fallback) ====================
 HEXTECH_IMAGE_PROMPTS = {
     "zh": """你是英雄联盟海克斯大乱斗的专家。我正在选海克斯强化符文。
 
@@ -334,7 +400,7 @@ HEXTECH_IMAGE_PROMPTS = {
 
 已选海克斯：{hextech_history}
 
-⚠️ 如果系统在最上方提供了真实的高分数据字典（apexlol.info 数据），你**绝对必须**看准截图里的选项，优先推荐字典里出现过的海克斯！严禁推荐任何普通符文。
+⚠️ 如果系统在最上方提供了真实的高分数据字典（op.gg 数据），你**绝对必须**看准截图里的选项，优先推荐字典里出现过的海克斯增幅！严禁推荐任何普通符文。
 
 请用以下格式回复（简短！）：
 
@@ -586,8 +652,8 @@ LCU_FULL_STRATEGY_PROMPTS = {
 
 ### 🧠 阵容针对性解析
 1. **敌方阵容画像**: 一句话概括敌方阵容特点（前排多/脆皮多/AP为主/AD为主/控制链强等）
-2. **符文流派推荐**: 如果上方能提取到 ApexLol 方案，请将其按本局适配度重新排序；若上方提示“无数据”，你必须凭借知识在这里输出 3 套适合该英雄的大乱斗海克斯方案！
-3. **出装调整方向**: 基于选定的最优符文流派，出装思路需要做哪些针对性调整（例如：敌方3坦→加破甲，敌方高爆发→补护盾/生命）
+2. **符文流派推荐**: 如果上方能提取到 OP.GG 方案，请将其按本局适配度重新排序；若上方提示“无数据”，你必须凭借知识在这里输出 3 套适合该英雄的大乱斗海克斯增幅方案！
+3. **出装调整方向**: 基于选定的最优增幅流派，出装思路需要做哪些针对性调整（例如：敌方3坦→加破甲，敌方高爆发→补护盾/生命）
 
 ### 🛒 出门装建议
 根据上方阵容分析结果，推荐开局第一次购买的 2-3 件装备（总金额不超过 3400 金币），注明出装理由。

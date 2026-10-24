@@ -79,8 +79,26 @@ def get_champion_list() -> list[dict]:
     return unique
 
 
+_TAG_MAP = {
+    "Synergy": "强力联动",
+    "Bug": "Bug联动",
+    "Fun": "娱乐联动",
+    "Trap": "陷阱",
+}
+
+_TIER_MAP = {
+    "Prismatic": "棱彩阶",
+    "Gold": "黄金阶",
+    "Silver": "白银阶",
+}
+
+
 def scrape_champion(champion_id: str) -> dict:
     """爬取单个英雄的海克斯联动分析数据。
+
+    2026-05 更新：apexlol.info 已迁移至 Next.js RSC 架构，
+    数据不再通过 CSS 类名的传统 DOM 呈现，而是嵌入在
+    self.__next_f.push() 的 RSC payload 中。
 
     Args:
         champion_id: 英雄 ID（如 "Katarina"）
@@ -93,7 +111,9 @@ def scrape_champion(champion_id: str) -> dict:
                     "hex_names": ["符文名1"],
                     "hex_tiers": ["棱彩阶"],
                     "rating": "S",
-                    "analysis": "详细联动分析文本..."
+                    "tag": "强力联动",
+                    "analysis": "详细联动分析文本...",
+                    "recommended_items": ["装备名1"]
                 },
                 ...
             ]
@@ -108,61 +128,96 @@ def scrape_champion(champion_id: str) -> dict:
         return {"id": champion_id, "synergies": []}
 
     resp.encoding = "utf-8"
-    soup = BeautifulSoup(resp.text, "html.parser")
+    html = resp.text
+    decoded = html.replace('\\"', '"')
+
+    # ====== 1. 提取 items 元数据 (rating, tags, tiers) ======
+    items_meta = {}
+    items_order = []
+    for m in re.finditer(
+        r'"id":"([^"]+)","rating":"([^"]+)","tags":\[([^\]]*)\],"tiers":\[([^\]]*)\],"isDeprecated":(true|false)',
+        decoded
+    ):
+        item_id, rating, tags_raw, tiers_raw, deprecated = m.groups()
+        if deprecated == "true":
+            continue
+        tags = [t.strip('" ') for t in tags_raw.split(',') if t.strip('" ')]
+        tiers = [t.strip('" ') for t in tiers_raw.split(',') if t.strip('" ')]
+        items_meta[item_id] = {
+            "rating": rating,
+            "tags": tags,
+            "tiers": tiers,
+        }
+        items_order.append(item_id)
+
+    if not items_meta:
+        log.debug(f"[ApexLol] {champion_id}: 未找到联动元数据")
+        return {"id": champion_id, "synergies": []}
+
+    # ====== 2. 提取各联动卡片的海克斯名称 ======
+    cards_hex = []
+    for m in re.finditer(r'self\.__next_f\.push\(\[1,"(.*?)"\]\)', html, re.DOTALL):
+        chunk = m.group(1).replace('\\"', '"').replace('\\n', '\n')
+        if 'interaction-card-shell' in chunk:
+            hex_names = re.findall(
+                r'"data-rich-type":"hextech","data-rich-id":"[^"]+","data-rich-name":"([^"]*)"',
+                chunk
+            )
+            cards_hex.append(hex_names)
+
+    # ====== 3. 提取各联动卡片的内容 (分析文本、推荐出装) ======
+    cards_content = []
+    for m in re.finditer(r'self\.__next_f\.push\(\[1,"(.*?)"\]\)', html, re.DOTALL):
+        chunk = m.group(1).replace('\\"', '"').replace('\\n', '\n')
+        if 'min-w-0 flex-1 space-y-4 p-4 sm:p-5' in chunk:
+            # 分析文本：{"html":"...", "locale":"zh"}
+            analysis_match = re.search(r'\{"html":"([^"]+)","locale":"zh"\}', chunk)
+            analysis = analysis_match.group(1) if analysis_match else ""
+            # 清理转义换行
+            analysis = analysis.replace("\\\\n", "\n").replace("\\n", "\n").strip()
+
+            # 推荐出装
+            items = re.findall(
+                r'"data-rich-type":"item"[^}]*"data-rich-name":"([^"]*)"',
+                chunk
+            )
+
+            cards_content.append({
+                "analysis": analysis,
+                "recommended_items": items,
+            })
+
+    # ====== 4. 组装 synergies 列表 ======
     synergies = []
+    for i, item_id in enumerate(items_order):
+        meta = items_meta[item_id]
+        entry = {
+            "hex_names": cards_hex[i] if i < len(cards_hex) else [],
+            "hex_tiers": [_TIER_MAP.get(t, t) for t in meta["tiers"]],
+            "rating": meta["rating"],
+            "tag": " / ".join(_TAG_MAP.get(t, t) for t in meta["tags"]),
+            "analysis": "",
+            "recommended_items": [],
+        }
 
-    # 查找所有联动卡片
-    cards = soup.select(".interaction-card")
-    for card in cards:
-        entry = {}
+        if i < len(cards_content):
+            content = cards_content[i]
+            entry["analysis"] = content["analysis"]
+            entry["recommended_items"] = content["recommended_items"]
 
-        # 提取海克斯名称（可能有多个）
-        hex_names = [h.get_text(strip=True) for h in card.select(".hex-name")]
-        hex_tiers = [t.get_text(strip=True) for t in card.select(".hex-tier")]
-        entry["hex_names"] = hex_names
-        entry["hex_tiers"] = hex_tiers
-
-        # 提取评级
-        rating_el = card.select_one(".rating-badge")
-        entry["rating"] = rating_el.get_text(strip=True).replace("级", "").strip() if rating_el else ""
-
-        # 提取联动标签（支持所有类型：强力联动/陷阱/娱乐/Bug）
-        tag_el = card.select_one(".tag-badge")
-        entry["tag"] = tag_el.get_text(strip=True) if tag_el else ""
-
-        # 提取分析文本（核心内容）
-        notes = card.select(".note")
-        analysis_parts = []
-        for note in notes:
-            text = note.get_text(strip=True)
-            if text:
-                analysis_parts.append(text)
-        entry["analysis"] = "\n".join(analysis_parts)
-
-        # 提取推荐出装（每张联动卡片下方可能有金色边框的装备图标）
-        item_elements = card.select(".island-item")
-        recommended_items = []
-        for item_el in item_elements:
-            item_name = item_el.get("data-item-name", "")
-            if item_name:
-                recommended_items.append(item_name)
-        if recommended_items:
-            entry["recommended_items"] = recommended_items
-
-        if entry["analysis"]:  # 只保留有内容的卡片
+        # 至少有海克斯名称或分析文本才保留
+        if entry["hex_names"] or entry["analysis"]:
             synergies.append(entry)
 
-    # 提取真实英雄名 (h1 通常是 "不祥之刃 卡特琳娜")
+    # ====== 5. 提取英雄中文名 ======
     cn_name = ""
+    # RSC h1 内容通常包含 "称号\n英雄名"
+    soup = BeautifulSoup(html, "html.parser")
     h1_el = soup.find("h1")
     if h1_el:
         h1_text = h1_el.get_text(strip=True)
-        # 取空格最后一段作为英雄名
         parts = h1_text.split()
-        if len(parts) > 1:
-            cn_name = parts[-1]
-        else:
-            cn_name = h1_text
+        cn_name = parts[-1] if len(parts) > 1 else h1_text
 
     return {"id": champion_id, "cn_name": cn_name, "synergies": synergies}
 

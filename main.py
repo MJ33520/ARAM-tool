@@ -47,7 +47,7 @@ from config import (
     OVERLAY_BG_COLOR, OVERLAY_FG_COLOR, OVERLAY_ACCENT_COLOR,
     OVERLAY_TITLE_COLOR, OVERLAY_WIDTH, OVERLAY_MAX_HEIGHT,
     OVERLAY_FONT_FAMILY, OVERLAY_FONT_SIZE, OVERLAY_OPACITY, T,
-    APEXLOL_ENABLED, APEXLOL_CACHE_DIR, APEXLOL_CACHE_TTL_DAYS,
+    OPGG_ENABLED, OPGG_CACHE_DIR, OPGG_CACHE_TTL_DAYS, OPGG_MODE,
 )
 
 # 状态
@@ -107,8 +107,8 @@ class App:
                         font=("Microsoft YaHei UI", 11))
         sep_fix.pack(side=tk.LEFT)
 
-        # 🔄 数据（ApexLol）
-        if APEXLOL_ENABLED:
+        # 🔄 数据（OP.GG）
+        if OPGG_ENABLED:
             sep3 = tk.Label(btn_frame, text="|", bg="#1a1a2e", fg="#333355",
                             font=("Microsoft YaHei UI", 11))
             sep3.pack(side=tk.LEFT)
@@ -134,7 +134,7 @@ class App:
         self._drag_data = {"x": 0, "y": 0}
         drag_widgets = [self.btn_hextech, self.btn_show, self.btn_fix,
                         sep2, sep_fix, self.status_label, btn_frame]
-        if APEXLOL_ENABLED:
+        if OPGG_ENABLED:
             drag_widgets.extend([sep3, self.btn_data])
         for w in drag_widgets:
             w.bind("<Button-3>", self._start_drag)
@@ -156,9 +156,9 @@ class App:
         # ===== 状态与缓存 =====
         self._locked_champion: str = None # 记录手动锁定的英雄名
 
-        # 启动时加载 ApexLol 缓存
-        if APEXLOL_ENABLED:
-            self._init_apexlol_cache()
+        # 启动时加载 OP.GG 缓存
+        if OPGG_ENABLED:
+            self._init_opgg_cache()
 
         # 启动命令行输入监听线程
         t_input = threading.Thread(target=self._console_input_listener, daemon=True, name="ConsoleInput")
@@ -330,20 +330,20 @@ class App:
                 self.root.after(0, lambda: self._show_global_result(f"❌ 分析出错:\n{e}"))
             finally:
                 _is_analyzing = False
-                self.root.after(0, self._restore_ui_state)
+                self.root.after(0, lambda: self.status_label.configure(text=T("status_done")))
                 
         t = threading.Thread(target=_bg_task, daemon=True)
         t.start()
 
     def _run_pure_data_guide(self, champion_name: str):
-        """纯 ApexLol 数据查表模式（无需 AI 也无需 LCU），直接展示海克斯方案。"""
+        """纯 OP.GG 数据查表模式（无需 AI 也无需 LCU），直接展示海克斯方案。"""
         global _is_analyzing
         _is_analyzing = True
         self.status_label.configure(text="📊 纯数据模式查表中...")
 
         def _bg_task():
             try:
-                from apexlol_data import extract_top_synergies, resolve_champion_id
+                from opgg_data import extract_top_synergies, resolve_champion_id
                 # 先尝试解析英雄别名
                 resolved = resolve_champion_id(champion_name)
                 lookup_name = resolved if resolved else champion_name
@@ -353,10 +353,10 @@ class App:
                     header = f"## 📊 纯数据模式（无 AI）\n**英雄**: {champion_name}"
                     if resolved:
                         header += f" → {resolved}"
-                    header += "\n\n> 以下数据来自 ApexLol 缓存，无需 AI 即可使用\n\n---\n\n"
+                    header += "\n\n> 以下数据来自 OP.GG 缓存，无需 AI 即可使用\n\n---\n\n"
                     content = header + result
                 else:
-                    content = f"❌ 在 ApexLol 缓存中未找到 [{champion_name}] 的数据。\n\n请确认英雄名称是否正确，或点击 🔄 数据 按钮更新 ApexLol 缓存。"
+                    content = f"❌ 在 OP.GG 缓存中未找到 [{champion_name}] 的数据。\n\n请确认英雄名称是否正确，或点击 🔄 数据 按钮更新 OP.GG 缓存。"
 
                 self.root.after(0, lambda: self._show_global_result(content))
                 log.info(f"[纯数据] {champion_name} 查表完成")
@@ -365,7 +365,7 @@ class App:
                 self.root.after(0, lambda: self._show_global_result(f"❌ 纯数据查表失败:\n{e}"))
             finally:
                 _is_analyzing = False
-                self.root.after(0, self._restore_ui_state)
+                self.root.after(0, lambda: self.status_label.configure(text=T("status_done")))
 
         t = threading.Thread(target=_bg_task, daemon=True)
         t.start()
@@ -405,8 +405,8 @@ class App:
             except Exception:
                 pass
             
-            # ===== 第3级：纯 ApexLol 数据查表（无需 AI 也无需 LCU） =====
-            log.info("[指定英雄] 路径C: 纯 ApexLol 数据查表（无 AI 模式）")
+            # ===== 第3级：纯 OP.GG 数据查表（无需 AI 也无需 LCU） =====
+            log.info("[指定英雄] 路径C: 纯 OP.GG 数据查表（无 AI 模式）")
             self._run_pure_data_guide(cmd)
                 
         elif name is not None:
@@ -545,70 +545,80 @@ class App:
 
 
 
-    # ==================== ApexLol 数据 ====================
-    def _init_apexlol_cache(self):
-        """启动时加载 ApexLol 缓存，过期或即将过期时自动后台刷新。"""
+    # ==================== OP.GG 数据 ====================
+    def _init_opgg_cache(self):
+        """启动时加载 OP.GG 缓存，过期或即将过期时自动后台刷新。同时静默加载 ApexLol 缓存。"""
         try:
-            from apexlol_data import load_cache, is_cache_valid, get_cache_info
+            from opgg_data import load_cache, is_cache_valid, get_cache_info
             import os
 
-            cache_file = os.path.join(APEXLOL_CACHE_DIR, "apexlol_data.json")
+            cache_file = os.path.join(OPGG_CACHE_DIR, "opgg_data.json")
             cache_file_exists = os.path.exists(cache_file)
 
             # 第一步：不管过没过期，只要文件存在就先加载（旧数据也比没数据强）
             if cache_file_exists:
-                load_cache(APEXLOL_CACHE_DIR)
-                info = get_cache_info(APEXLOL_CACHE_DIR)
+                load_cache(OPGG_CACHE_DIR)
+                info = get_cache_info(OPGG_CACHE_DIR)
                 age_hours = info.get('age_hours', 0)
-                ttl_hours = APEXLOL_CACHE_TTL_DAYS * 24
+                ttl_hours = OPGG_CACHE_TTL_DAYS * 24
                 remaining_hours = ttl_hours - age_hours
-                log.info(f"[ApexLol] 缓存已加载 ({info.get('champion_count', 0)} 英雄, "
+                log.info(f"[OP.GG] 缓存已加载 ({info.get('champion_count', 0)} 英雄, "
                          f"{age_hours:.0f}h 前更新, 剩余 {remaining_hours:.0f}h)")
                 self.status_label.configure(
                     text=T("status_data_loaded").format(info.get('champion_count', 0)))
 
                 # 第二步：检查是否需要自动刷新
                 if remaining_hours <= 0:
-                    # 已过期 → 立即后台刷新
-                    log.info("[ApexLol] 缓存已过期，自动后台刷新中...")
+                    log.info("[OP.GG] 缓存已过期，自动后台刷新中...")
                     self._auto_refresh_data()
                 elif remaining_hours <= 24:
-                    # 24小时内即将过期 → 预防性后台刷新
-                    log.info(f"[ApexLol] 缓存将在 {remaining_hours:.0f}h 后过期，预防性后台刷新中...")
+                    log.info(f"[OP.GG] 缓存将在 {remaining_hours:.0f}h 后过期，预防性后台刷新中...")
                     self._auto_refresh_data()
             else:
                 # 完全没有缓存文件 → 首次使用，自动爬取
-                log.info("[ApexLol] 首次使用，自动后台爬取数据...")
+                log.info("[OP.GG] 首次使用，自动后台爬取数据...")
                 self.status_label.configure(text=T("status_data_missing"))
                 self._auto_refresh_data()
+
+            # 静默加载 ApexLol 缓存（供混合展示使用，失败不影响主流程）
+            try:
+                from apexlol_data import load_cache as apex_load
+                apex_dir = os.path.join(os.path.dirname(OPGG_CACHE_DIR), "apexlol_cache")
+                apex_file = os.path.join(apex_dir, "apexlol_data.json")
+                if os.path.exists(apex_file):
+                    apex_load(apex_dir)
+                    log.info("[ApexLol] 旧缓存静默加载成功（供混合展示）")
+            except Exception as e_apex:
+                log.debug(f"[ApexLol] 旧缓存加载失败 (可忽略): {e_apex}")
+
         except Exception as e:
-            log.warning(f"[ApexLol] 缓存初始化失败: {e}")
+            log.warning(f"[OP.GG] 缓存初始化失败: {e}")
 
     def _auto_refresh_data(self):
-        """静默后台刷新 ApexLol 数据（不阻塞主线程，不弹窗）。"""
+        """静默后台刷新 OP.GG 数据（不阻塞主线程，不弹窗）。"""
         if hasattr(self, '_data_updating') and self._data_updating:
             return  # 已经在更新中，不重复触发
         self._data_updating = True
-        log.info("[ApexLol] 静默后台刷新启动")
+        log.info("[OP.GG] 静默后台刷新启动")
 
         def _bg():
             try:
-                from apexlol_scraper import scrape_all_champions
-                from apexlol_data import load_cache
-                scrape_all_champions(APEXLOL_CACHE_DIR)
-                load_cache(APEXLOL_CACHE_DIR)
-                log.info("[ApexLol] [OK] 静默后台刷新完成")
+                from opgg_scraper import scrape_all_champions
+                from opgg_data import load_cache
+                scrape_all_champions(OPGG_CACHE_DIR, mode=OPGG_MODE)
+                load_cache(OPGG_CACHE_DIR)
+                log.info("[OP.GG] [OK] 静默后台刷新完成")
                 self.root.after(0, lambda: self.status_label.configure(
                     text=T("status_data_done")))
             except Exception as e:
-                log.error(f"[ApexLol] 静默后台刷新失败: {e}")
+                log.error(f"[OP.GG] 静默后台刷新失败: {e}")
             finally:
                 self._data_updating = False
 
-        threading.Thread(target=_bg, daemon=True, name="ApexLolAutoRefresh").start()
+        threading.Thread(target=_bg, daemon=True, name="OPGGAutoRefresh").start()
 
     def _on_update_data(self):
-        """点击 🔄 数据按钮：在后台爬取 apexlol.info 数据。"""
+        """点击 🔄 数据按钮：在后台爬取 op.gg 数据。"""
         if hasattr(self, '_data_updating') and self._data_updating:
             return
         self._data_updating = True
@@ -622,22 +632,22 @@ class App:
     def _run_data_update(self):
         """后台执行数据爬取。"""
         try:
-            from apexlol_scraper import scrape_all_champions
-            from apexlol_data import load_cache
+            from opgg_scraper import scrape_all_champions
+            from opgg_data import load_cache
 
             def progress(current, total, name):
                 self.root.after(0, lambda: self.status_label.configure(
                     text=T("status_data_progress").format(current, total, name)))
 
-            scrape_all_champions(APEXLOL_CACHE_DIR, progress_callback=progress)
-            load_cache(APEXLOL_CACHE_DIR)
+            scrape_all_champions(OPGG_CACHE_DIR, mode=OPGG_MODE, progress_callback=progress)
+            load_cache(OPGG_CACHE_DIR)
 
             self.root.after(0, lambda: self.status_label.configure(
                 text=T("status_data_done")))
-            log.info("[ApexLol] [OK] 数据更新完成")
+            log.info("[OP.GG] [OK] 数据更新完成")
 
         except Exception as e:
-            log.error(f"[ApexLol] 数据更新失败: {e}")
+            log.error(f"[OP.GG] 数据更新失败: {e}")
             self.root.after(0, lambda: self.status_label.configure(
                 text=T("status_data_error")))
         finally:

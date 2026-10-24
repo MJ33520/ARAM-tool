@@ -7,7 +7,9 @@ __pycache__/
 # Application Transient Data
 screenshots/
 apexlol_cache/
+opgg_cache/
 *.log
+release_notes*.md
 
 # Private Config & Tools
 .env

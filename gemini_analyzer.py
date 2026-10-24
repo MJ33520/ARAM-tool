@@ -16,7 +16,7 @@ from google import genai
 from google.genai import types
 from config import (
     GEMINI_API_KEY, GEMINI_MODEL, ANALYSIS_PROMPT,
-    APEXLOL_ENABLED, APEXLOL_CACHE_DIR, LANGUAGE,
+    OPGG_ENABLED, OPGG_CACHE_DIR, LANGUAGE,
 )
 
 log = logging.getLogger("ARAM")
@@ -30,17 +30,24 @@ RETRY_DELAY = 1.0     # 重试前等待秒数
 
 
 def _is_retryable(exc: Exception) -> bool:
-    """判断是否为可重试的瞬态错误（SSL EOF / 超时）。"""
+    """判断是否为可重试的瞬态网络错误（SSL EOF / 10054 ConnectionReset / 超时等）。"""
+    if isinstance(exc, (ConnectionResetError, ConnectionRefusedError, concurrent.futures.TimeoutError, TimeoutError)):
+        return True
     msg = str(exc).lower()
-    return ("unexpected_eof" in msg or "ssleoferror" in msg 
-            or "eof occurred" in msg or isinstance(exc, concurrent.futures.TimeoutError))
+    retryable_keywords = [
+        "unexpected_eof", "ssleoferror", "eof occurred",
+        "10054", "forcibly closed", "connection reset",
+        "remote host", "remotedisconnected", "connection reset by peer",
+        "connecterror"
+    ]
+    return any(kw in msg for kw in retryable_keywords)
 
 
 def _call_with_retry(*, model, contents, config, label="API", hard_timeout: float = None, max_retries: int = MAX_RETRIES):
     """带自动重试的 Gemini API 调用封装。
     
     支持两种重试触发：
-    1. SSL EOF 等瞬态网络错误
+    1. SSL EOF / 10054 网络重置等瞬态网络错误
     2. hard_timeout 硬超时（秒）— 超时则中断当前请求并重试
     """
     last_exc = None
@@ -61,8 +68,13 @@ def _call_with_retry(*, model, contents, config, label="API", hard_timeout: floa
         except Exception as e:
             if _is_retryable(e) and attempt < max_retries:
                 last_exc = e
-                reason = "超时" if isinstance(e, (concurrent.futures.TimeoutError, TimeoutError)) else "SSL EOF"
-                log.warning(f"[{label}] {reason} ({attempt+1}/{max_retries})，{RETRY_DELAY}s 后重试...")
+                if isinstance(e, (concurrent.futures.TimeoutError, TimeoutError)):
+                    reason = "超时"
+                elif "10054" in str(e) or "connection reset" in str(e).lower() or isinstance(e, ConnectionResetError):
+                    reason = "网络重置 (10054)"
+                else:
+                    reason = "网络波动/SSL EOF"
+                log.warning(f"[{label}] {reason} ({attempt+1}/{max_retries})，{RETRY_DELAY}s 后自动重试...")
                 _time.sleep(RETRY_DELAY)
             else:
                 raise
@@ -72,14 +84,14 @@ def _call_with_retry(*, model, contents, config, label="API", hard_timeout: floa
 
 def analyze_champion_quick_guide(champion_name: str) -> str:
     """开局前极速前瞻分析：终端输英雄名 → 数据驱动的海克斯+AI出装（纯文本，无需截图）。"""
+    prefilled_augments = ""
     try:
         from lang import QUICK_GUIDE_PROMPTS
         log.info(f"[Gemini] 极速前瞻分析 ({champion_name})...")
         
         # ====== 数据驱动：直接从 ApexLol 硬抽符文方案 ======
-        prefilled_augments = ""
-        if APEXLOL_ENABLED:
-            from apexlol_data import extract_top_synergies
+        if OPGG_ENABLED:
+            from opgg_data import extract_top_synergies
             prefilled_augments = extract_top_synergies(champion_name)
             if prefilled_augments:
                 log.info(f"[ApexLol] 已从数据库直接提取符文方案 ({len(prefilled_augments)} 字符)")
@@ -110,15 +122,21 @@ def analyze_champion_quick_guide(champion_name: str) -> str:
         return final_output
 
     except Exception as e:
+        log.error(f"❌ 极速前瞻 API 调用失败: {e}")
+        if prefilled_augments:
+            fallback = prefilled_augments + "\n\n---\n\n"
+            fallback += f"⚠️ **网络提示**：连接 AI 服务器超时或被重置 (`{str(e)[:120]}`)。\n"
+            fallback += "已为你自动降级显示 **OP.GG / ApexLol 真实海克斯胜率排行榜**。"
+            return fallback
         import traceback
         trace = traceback.format_exc()
         error_msg = f"❌ 极速前瞻失败: {str(e)}\n\n{trace}"
-        log.error(error_msg)
         return error_msg
 
 
 def analyze_lcu_rosters(rosters: dict, hextech_history: list[str] = None) -> str:
     """跳过截图，完全基于 LCU 获取的 10 人阵容进行极速全局全量分析。"""
+    prefilled_augments = ""
     try:
         from lang import LCU_FULL_STRATEGY_PROMPTS
         
@@ -126,9 +144,8 @@ def analyze_lcu_rosters(rosters: dict, hextech_history: list[str] = None) -> str
         lcu_rosters = rosters.get("live_context", "")
         
         # ====== 数据驱动：直接从 ApexLol 硬抽该英雄的核心符文方案 ======
-        prefilled_augments = ""
-        if APEXLOL_ENABLED:
-            from apexlol_data import extract_top_synergies
+        if OPGG_ENABLED:
+            from opgg_data import extract_top_synergies
             prefilled_augments = extract_top_synergies(my_champion)
             if prefilled_augments:
                 log.info(f"[ApexLol] LCU分析已附加 {my_champion} 的海克斯数据 ({len(prefilled_augments)} 字符)")
@@ -169,77 +186,195 @@ def analyze_lcu_rosters(rosters: dict, hextech_history: list[str] = None) -> str
         return final_output
 
     except Exception as e:
+        log.error(f"❌ LCU 全量分析 API 调用失败: {e}")
+        if prefilled_augments:
+            fallback = prefilled_augments + "\n\n---\n\n"
+            fallback += f"⚠️ **网络提示**：连接 AI 服务器超时或被重置 (`{str(e)[:120]}`)。\n"
+            fallback += "已为你自动降级显示 **OP.GG / ApexLol 真实海克斯胜率排行榜**。"
+            return fallback
         error_msg = f"❌ LCU 全量分析失败: {str(e)}"
-        log.error(error_msg)
         return error_msg
 
 
 
 
 
+def _parse_ocr_names(raw_text: str) -> list[str]:
+    """从 Gemini OCR 响应中解析 JSON 数组，容错处理。"""
+    text = raw_text.strip()
+    if text.startswith("`"):
+        lines = text.split("\n")
+        lines = [l for l in lines if not l.strip().startswith("`")]
+        text = "\n".join(lines).strip()
+    try:
+        import json
+        result = json.loads(text)
+        if isinstance(result, list):
+            return [str(n).strip() for n in result if n and str(n).strip()]
+    except Exception:
+        pass
+    import re
+    names = re.findall(r'["“”]([^"“”]{2,8})["“”]', text)
+    return names
+
+def _lookup_option_ratings(option_names: list[str], champion_name: str = None) -> str:
+    """为已确认的海克斯选项查找评分信息，返回简洁的格式化文本。"""
+    lines = []
+    
+    opgg_ratings = {}
+    try:
+        from opgg_data import _cache as opgg_cache, resolve_champion_id as opgg_resolve, _TIER_LABEL
+        if opgg_cache and champion_name:
+            champ_key = opgg_resolve(champion_name)
+            if champ_key:
+                champ_data = opgg_cache.get("champions", {}).get(champ_key, {})
+                for aug in champ_data.get("augments", []):
+                    aug_name = aug.get("name", "")
+                    for opt in option_names:
+                        if opt == aug_name or opt in aug_name or aug_name in opt:
+                            tier_label = _TIER_LABEL.get(aug.get("tier", 99), "?")
+                            opgg_ratings[opt] = f"OP.GG {tier_label}级"
+                            break
+    except Exception:
+        pass
+
+    apex_ratings = {}
+    try:
+        from apexlol_data import _cache as apex_cache, resolve_champion_id as apex_resolve, _fix_mojibake
+        if apex_cache and champion_name:
+            apex_id = apex_resolve(champion_name)
+            if apex_id:
+                champ_data = apex_cache.get("champions", {}).get(apex_id, {})
+                for syn in champ_data.get("synergies", []):
+                    hex_names = [_fix_mojibake(h) for h in syn.get("hex_names", [])]
+                    tag = _fix_mojibake(syn.get("tag", ""))
+                    rating = _fix_mojibake(syn.get("rating", "")).upper().replace("级", "").strip()
+                    is_trap = "陷阱" in tag
+                    for opt in option_names:
+                        if opt in hex_names and opt not in apex_ratings:
+                            if is_trap:
+                                apex_ratings[opt] = f"⚠️陷阱（{tag}）"
+                            else:
+                                apex_ratings[opt] = f"ApexLol {rating}级方案"
+    except Exception:
+        pass
+
+    desc_map = {}
+    try:
+        from apexlol_data import get_hextech_description
+        for opt in option_names:
+            desc = get_hextech_description(opt)
+            if desc:
+                desc_map[opt] = desc[:60]
+    except Exception:
+        pass
+
+    for opt in option_names:
+        rating_parts = []
+        if opt in opgg_ratings:
+            rating_parts.append(opgg_ratings[opt])
+        if opt in apex_ratings:
+            rating_parts.append(apex_ratings[opt])
+        rating_str = " | ".join(rating_parts) if rating_parts else "无评分数据"
+        
+        desc = desc_map.get(opt, "")
+        desc_str = f" — {desc}" if desc else ""
+        lines.append(f"- **{opt}**：{rating_str}{desc_str}")
+
+    return "\n".join(lines) if lines else "\n".join([f"- **{n}**：无数据" for n in option_names])
+
 def analyze_hextech_choice(png_bytes: bytes, global_context: str,
                            hextech_history: list[str], champion_name: str = None) -> str:
-    """海克斯选择分析：截图中的3个选项 → 推荐选哪个。"""
+    """海克斯选择分析（两阶段防幻觉版）：
+    Stage 1：纯视觉 OCR — 只用截图提取 3 个选项名（不注入对照表，零干扰）
+    Stage 2：确认选项后推荐 — 查表评分 + AI 推荐（仅基于已确认的选项）
+    """
     try:
-        from lang import HEXTECH_IMAGE_PROMPTS
-        log.info(f"[Gemini] 海克斯选择分析 (英雄: {champion_name})...")
+        from lang import HEXTECH_OCR_PROMPTS, HEXTECH_RECOMMEND_PROMPTS
+        import time
+        t_start = time.time()
+        
+        log.info(f"[Gemini] ⚡ 海克斯两阶段分析 (英雄: {champion_name})...")
+        
+        ocr_prompt = HEXTECH_OCR_PROMPTS.get(LANGUAGE, HEXTECH_OCR_PROMPTS["zh"])
+        
+        ocr_contents = [
+            types.Part.from_bytes(data=png_bytes, mime_type="image/jpeg"),
+            ocr_prompt,
+        ]
+        
+        ocr_response = _call_with_retry(
+            model=GEMINI_MODEL,
+            contents=ocr_contents,
+            config=types.GenerateContentConfig(temperature=0.1),
+            label="海克斯OCR",
+            hard_timeout=6.0,
+            max_retries=1,
+        )
+        
+        ocr_raw = ocr_response.text.strip()
+        option_names = _parse_ocr_names(ocr_raw)
+        t_ocr = time.time() - t_start
+        
+        log.info(f"[Stage1] OCR 结果 ({t_ocr:.1f}s): {option_names} (原始: {ocr_raw[:100]})")
+        
+        if not option_names:
+            log.warning("[Stage1] ❌ 未检测到海克斯卡片，可能截图时海克斯弹窗已消失")
+            return (
+                "## ❌ 未检测到海克斯选项\n\n"
+                "截图中没有识别到海克斯选择卡片。\n"
+                "请确保在**海克斯选择弹窗出现时**再点击按钮。\n\n"
+                "💡 提示：海克斯弹窗可能已经消失或尚未出现。"
+            )
         
         history_str = "、".join(hextech_history) if hextech_history else "无"
         
-        # 注入该英雄的高胜率符文列表辅助 AI 识别 (2026-03-14 优化)
-        prefilled_augments = ""
-        if champion_name and APEXLOL_ENABLED:
-            from apexlol_data import extract_top_synergies
-            prefilled_augments = extract_top_synergies(champion_name)
-            if prefilled_augments:
-                log.info(f'[海克斯] 为 {champion_name} 注入高胜率"对照表"，增强识别能力')
-
-        prompt = HEXTECH_IMAGE_PROMPTS.get(LANGUAGE, HEXTECH_IMAGE_PROMPTS["zh"]).format(
+        options_with_ratings = _lookup_option_ratings(option_names, champion_name)
+        
+        recommend_prompt = HEXTECH_RECOMMEND_PROMPTS.get(LANGUAGE, HEXTECH_RECOMMEND_PROMPTS["zh"]).format(
+            options_with_ratings=options_with_ratings,
             hextech_history=history_str,
         )
         
-        # 极速模式：只靠截图+对照表+历史，不注入全局攻略摘要
-        
-        api_contents = [types.Part.from_bytes(data=png_bytes, mime_type="image/jpeg")]
-        if prefilled_augments:
-            # 物理注入对照表，并且严格防止AI因为对照表开始“脑补”根本不在截图里的海克斯
-            api_contents.append(
-                f"🚀【高胜率对照表】该英雄的强势海克斯如下：\n{prefilled_augments}\n\n"
-                f"🛑【绝对核心指令 / 严禁幻觉】：\n"
-                f"你**必须、绝对只能**从上方截图里**真实显示出来的 3 个选项**中进行三选一！\n"
-                f"即使对照表里有再好的海克斯（比如'速度恶魔'等），只要**截图中没有出现**，你**绝对不可推荐**！\n"
-                f"你的任务是：观察截图中的选项 -> 与对照表对比 -> 在**真正可用**的选项里挑一个最好的。\n"
-                f"如果违背此项，胡乱推荐截图外的内容，将导致严重错误！"
-            )
-        api_contents.append(prompt)
-
-        response = _call_with_retry(
+        recommend_response = _call_with_retry(
             model=GEMINI_MODEL,
-            contents=api_contents,
+            contents=[recommend_prompt],
             config=types.GenerateContentConfig(temperature=0.2),
-            label="海克斯",
-            hard_timeout=8.0,  # 8秒硬超时
-            max_retries=1,     # 防止卡死停摆，只重试一次
+            label="海克斯推荐",
+            hard_timeout=5.0,
+            max_retries=1,
         )
-        log.info("[Gemini] 海克斯选择分析完成")
-        return response.text
+        
+        elapsed = time.time() - t_start
+        log.info(f"[Stage2] 海克斯推荐完成 (总耗时: {elapsed:.1f}s)")
+        
+        return recommend_response.text
+
     except Exception as e:
+        log.error(f"❌ 海克斯分析 API 调用失败: {e}")
+        if 'options_with_ratings' in locals() and options_with_ratings:
+            fallback = "## ⚡ 海克斯推荐（网络断连 - 本地查表降级版）\n\n"
+            fallback += options_with_ratings + "\n\n---\n"
+            fallback += f"⚠️ **网络提示**：连接 AI 服务器超时或被重置 (`{str(e)[:120]}`)。\n已为你自动降级展示本地真实胜率与陷阱标识。"
+            return fallback
         return f"❌ 海克斯分析失败: {str(e)}"
 
 
 def analyze_hextech_text(ocr_names: list[str], hextech_history: list[str],
                          champion_name: str = None) -> str:
     """纯文字海克斯分析：OCR 识别出的符文名 + ApexLol 数据 → AI 给建议（无截图，极速）。"""
+    options_with_ratings = ""
     try:
         from lang import HEXTECH_TEXT_PROMPTS
         log.info(f"[Gemini] 纯文字海克斯分析 (英雄: {champion_name}, 选项: {ocr_names})...")
 
         history_str = "、".join(hextech_history) if hextech_history else "无"
+        options_with_ratings = _lookup_option_ratings(ocr_names, champion_name)
 
         # 注入 ApexLol 数据
         prefilled_augments = ""
-        if champion_name and APEXLOL_ENABLED:
-            from apexlol_data import extract_top_synergies
+        if champion_name and OPGG_ENABLED:
+            from opgg_data import extract_top_synergies
             prefilled_augments = extract_top_synergies(champion_name)
 
         options_text = "、".join(ocr_names)
@@ -250,7 +385,7 @@ def analyze_hextech_text(ocr_names: list[str], hextech_history: list[str],
 
         # 注入每个选项的真实效果描述（防止AI幻觉）
         effect_lines = []
-        if APEXLOL_ENABLED:
+        if OPGG_ENABLED:
             try:
                 from apexlol_data import get_hextech_description
                 for name in ocr_names:
@@ -264,7 +399,7 @@ def analyze_hextech_text(ocr_names: list[str], hextech_history: list[str],
 
         api_contents = []
         if effect_lines:
-            api_contents.append("📋【各候选选项的真实游戏机制/效果】（供参考参考）\n"
+            api_contents.append("📋【各候选选项的真实游戏机制/效果】（供参考）\n"
                                 + "\n".join(effect_lines) + "\n")
         if prefilled_augments:
             api_contents.append(
@@ -283,6 +418,12 @@ def analyze_hextech_text(ocr_names: list[str], hextech_history: list[str],
         log.info("[Gemini] 纯文字海克斯分析完成")
         return response.text
     except Exception as e:
+        log.error(f"❌ 纯文字海克斯分析 API 调用失败: {e}")
+        if options_with_ratings:
+            fallback = "## ⚡ 海克斯推荐（网络断连 - 本地查表降级版）\n\n"
+            fallback += options_with_ratings + "\n\n---\n"
+            fallback += f"⚠️ **网络提示**：连接 AI 服务器超时或被重置 (`{str(e)[:120]}`)。\n已为你自动降级展示本地真实胜率与陷阱标识。"
+            return fallback
         return f"❌ 海克斯分析失败: {str(e)}"
 
 

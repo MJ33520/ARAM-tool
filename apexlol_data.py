@@ -93,7 +93,7 @@ CHAMPION_ALIASES = {
     "瑞兹": "Ryze", "瑞文": "Riven", "锐雯": "Riven", "芮尔": "Rell",
     "人马": "Hecarim", "瑞尔": "Rell",
     # ===== S =====
-    "赛恩": "Sion", "赛拉斯": "Sylas", "赛娜": "Senna", "塞拉芬妮": "Seraphine",
+    "赛恩": "Sion", "塞恩": "Sion", "赛拉斯": "Sylas", "赛娜": "Senna", "塞拉芬妮": "Seraphine",
     "萨勒芬妮": "Seraphine", "塞特": "Sett", "沙漠皇帝": "Azir",
     "莎弥拉": "Samira",
     "慎": "Shen", "石头人": "Malphite", "狮子狗": "Rengar",
@@ -382,6 +382,17 @@ def extract_top_synergies(champion_name: str, top_n: int = 8) -> str:
     cn_title = _fix_mojibake(champ_data.get("cn_title", champ_id))
     synergies = champ_data["synergies"]
     
+    # 加载 4.0 官方活跃海克斯清单，过滤掉包含已删除海克斯的方案
+    active_path = os.path.join(os.path.dirname(__file__), "apexlol_cache", "active_hextechs.json")
+    if os.path.exists(active_path):
+        try:
+            with open(active_path, "r", encoding="utf-8") as f:
+                active_set = set(json.load(f).keys())
+                if active_set:
+                    synergies = [s for s in synergies if not any(_fix_mojibake(h) not in active_set for h in s.get("hex_names", []))]
+        except Exception:
+            pass
+
     # 分为陷阱和正常两组
     traps = [s for s in synergies if "陷阱" in _fix_mojibake(s.get("tag", ""))]
     normals = [s for s in synergies if "陷阱" not in _fix_mojibake(s.get("tag", ""))]
